@@ -3,11 +3,13 @@ import json
 import logging
 import os.path
 from types import SimpleNamespace
+from xml.sax.saxutils import escape as _xml_escape
 
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.platypus import Image, Paragraph, SimpleDocTemplate, Spacer
 
+from src import ai_provenance
 from src.brief_prompt import DEFAULT_BRIEF_CHAR_BUDGET
 from src.brief_prompt import phrase as _phrase
 from src.brief_prompt import render_brief_for_prompt
@@ -218,14 +220,28 @@ class ReportGenerationModule:
         return max(floor, ceiling)
 
     @staticmethod
-    def render_markdown(sections, incident, anomalies=None):
-        """Render section list as Markdown. Pure formatting; never raises on odd shapes."""
+    def render_markdown(sections, incident, anomalies=None, model=None):
+        """Render section list as Markdown. Pure formatting; never raises on odd shapes.
+
+        Provenance labels are added here and never to ``section_title``, which
+        ``_order_sections`` matches by keyword.
+        """
         lines = [
             f"# Fraud Investigation Report — Incident {incident.get('id', '')}".rstrip(),
             "",
         ]
+        notice = ai_provenance.disclosure_text(sections, model)
+        if notice:
+            lines.extend([f"> {notice}", ""])
 
-        def emit(content, depth=0):
+        def label(node, parent):
+            text = ai_provenance.label_for(
+                node.get(ai_provenance.FIELD) if isinstance(node, dict) else None, parent
+            )
+            if text:
+                lines.extend([f"> {text}", ""])
+
+        def emit(content, depth=0, parent=None):
             if content is None:
                 return
             if isinstance(content, (str, int, float)):
@@ -238,8 +254,13 @@ class ReportGenerationModule:
                 if title:
                     lines.append(f"{'#' * min(depth + 2, 6)} {title}")
                     lines.append("")
+                label(content, parent)
                 if "content" in content:
-                    emit(content["content"], depth + 1)
+                    emit(
+                        content["content"],
+                        depth + 1,
+                        content.get(ai_provenance.FIELD, parent),
+                    )
             elif isinstance(content, list):
                 # A list of scalars renders as bullets; a list of dicts recurses.
                 if all(isinstance(x, (str, int, float)) for x in content):
@@ -253,7 +274,7 @@ class ReportGenerationModule:
                     lines.append("")
                 else:
                     for item in content:
-                        emit(item, depth)
+                        emit(item, depth, parent)
 
         for section in sections or []:
             title = (
@@ -264,6 +285,10 @@ class ReportGenerationModule:
             if title:
                 lines.append(f"## {title}")
                 lines.append("")
+            provenance = None
+            if isinstance(section, dict):
+                label(section, None)
+                provenance = section.get(ai_provenance.FIELD)
             # depth=1 so a nested subsection dict renders at ### (below the ## section).
             emit(
                 (
@@ -272,26 +297,102 @@ class ReportGenerationModule:
                     else section
                 ),
                 1,
+                provenance,
             )
 
         return "\n".join(lines).rstrip() + "\n"
 
-    def _write_readable_reports(self, sections, incident, anomalies):
-        """Best-effort write Markdown + PDF next to the JSON export. Never raises."""
+    def _model_name(self):
+        model = getattr(getattr(self, "llm_client", None), "model", None)
+        return model if isinstance(model, str) and model else None
+
+    def _write_readable_reports(self, sections, incident, anomalies, guidance=None):
+        """Best-effort write Markdown + PDF + provenance ledger. Never raises; returns the PDF bytes or ``None``.
+
+        Both renders come first because the manifest records both digests, and is then
+        embedded in each.
+        """
         incident_id = incident.get("id", "report")
         # Scoped to the run's owner, so the readable report lands beside the JSON export
         # rather than in a shared namespace the exports left.
         backend = owner_scoped(self._artifact_storage(), incident)
+        model = self._model_name()
+        md = pdf = None
         try:
-            md = self.render_markdown(sections, incident, anomalies)
-            backend.put_text(f"fraud_report_{incident_id}.md", md)
+            md = self.render_markdown(sections, incident, anomalies, model=model)
         except Exception as e:
             logger.error("Markdown report render failed for %s: %s", incident_id, e)
         try:
             pdf = self.generate_pdf_report(sections, incident, anomalies or [])
-            backend.put_bytes(f"fraud_report_{incident_id}.pdf", pdf)
         except Exception as e:
             logger.error("PDF report render failed for %s: %s", incident_id, e)
+        manifest = self._provenance_manifest(
+            sections, incident, anomalies, md, pdf, model, guidance
+        )
+        if manifest is not None:
+            if md is not None:
+                md = (
+                    md.rstrip("\n")
+                    + "\n\n"
+                    + ai_provenance.markdown_manifest_line(manifest)
+                    + "\n"
+                )
+            if isinstance(pdf, (bytes, bytearray)):
+                try:
+                    pdf = ai_provenance.embed_pdf(bytes(pdf), manifest)
+                except Exception as e:
+                    logger.error("PDF provenance embed failed for %s: %s", incident_id, e)
+            try:
+                backend.put_text(
+                    ai_provenance.ledger_key(incident_id),
+                    json.dumps(manifest, indent=2, ensure_ascii=False),
+                )
+            except Exception as e:
+                logger.error("Provenance ledger write failed for %s: %s", incident_id, e)
+        try:
+            if md is not None:
+                backend.put_text(f"fraud_report_{incident_id}.md", md)
+        except Exception as e:
+            logger.error("Markdown report write failed for %s: %s", incident_id, e)
+        try:
+            if pdf is not None:
+                backend.put_bytes(f"fraud_report_{incident_id}.pdf", pdf)
+        except Exception as e:
+            logger.error("PDF report write failed for %s: %s", incident_id, e)
+        return pdf
+
+    def _provenance_manifest(
+        self, sections, incident, anomalies, md, pdf, model, guidance
+    ):
+        """The sealed manifest, or ``None`` when disabled or it cannot be built."""
+        cfg = ai_provenance.settings(self.config)
+        if not cfg["enabled"]:
+            return None
+        try:
+            pdf_digest = (
+                ai_provenance.pdf_content_digest(bytes(pdf))
+                if isinstance(pdf, (bytes, bytearray))
+                else None
+            )
+            manifest = ai_provenance.build_manifest(
+                incident_id=incident.get("id", "report"),
+                sections=sections,
+                anomalies=[
+                    a.model_dump() if hasattr(a, "model_dump") else a
+                    for a in anomalies or []
+                ],
+                model=model,
+                md_digest=ai_provenance.markdown_digest(md) if md else None,
+                pdf_digest=pdf_digest,
+                human_guidance_applied=bool(guidance),
+            )
+            key = ai_provenance.signing_key(cfg)
+            return ai_provenance.seal(manifest, key, cfg["key_id"])
+        except Exception as e:
+            logger.error(
+                "Provenance manifest failed for %s: %s", incident.get("id"), e
+            )
+            return None
 
     def _artifact_storage(self):
         """Storage backend for the readable reports; local disk under ``exports_dir()`` by default."""
@@ -301,18 +402,22 @@ class ReportGenerationModule:
 
         return LocalStorage(root=exports_dir())
 
-    def append_pdf_content(self, story, content, styles):
+    def append_pdf_content(self, story, content, styles, parent=None):
         if isinstance(content, (str, int, float)):
             story.append(Paragraph(str(content), styles["Normal"]))
         elif isinstance(content, dict):
             title = content.get("section_title")
             if title:
                 story.append(Paragraph(title, styles["Heading2"]))
+            provenance = content.get(ai_provenance.FIELD, parent)
+            label = ai_provenance.label_for(content.get(ai_provenance.FIELD), parent)
+            if label:
+                story.append(Paragraph(_xml_escape(label), styles["Italic"]))
             if "content" in content:
-                self.append_pdf_content(story, content["content"], styles)
+                self.append_pdf_content(story, content["content"], styles, provenance)
         elif isinstance(content, list):
             for item in content:
-                self.append_pdf_content(story, item, styles)
+                self.append_pdf_content(story, item, styles, parent)
         return story
 
     async def generate(
@@ -348,6 +453,10 @@ class ReportGenerationModule:
             char_budget,
             guidance,
         )
+        # Stamped before backfill and the timeline attach, so whatever the engine adds
+        # afterwards is left for the deterministic stamp below.
+        if sections is not None:
+            ai_provenance.stamp(sections, ai_provenance.AI_GENERATED)
         if sections is None:
             self.last_fallback_used = True
             sections = self._fallback_sections(
@@ -394,13 +503,21 @@ class ReportGenerationModule:
         # Filenames are deterministic from incident id; export runs later.
         sections.append(self._evidence_artifacts_section(incident.get("id")))
         sections = self._order_sections(sections)
+        ai_provenance.stamp(sections, ai_provenance.DETERMINISTIC)
 
         # Best-effort: never fails the stage.
-        self._write_readable_reports(sections, incident, anomalies)
+        readable_pdf = self._write_readable_reports(
+            sections, incident, anomalies, guidance=guidance
+        )
 
         try:
             if self.config["output_format"] == "pdf":
-                pdf = self.generate_pdf_report(sections, incident, anomalies)
+                # The written PDF carries the provenance metadata; a fresh render would not.
+                pdf = (
+                    readable_pdf
+                    if isinstance(readable_pdf, (bytes, bytearray))
+                    else self.generate_pdf_report(sections, incident, anomalies)
+                )
                 self.export_report(pdf, "pdf", self.config["output_path"])
                 return pdf
             else:
@@ -2777,6 +2894,7 @@ class ReportGenerationModule:
 
     def generate_pdf_report(self, sections, incident, anomalies):
         buffer = io.BytesIO()
+        title = f"Fraud Investigation Report - Incident {incident['id']}"
         doc = SimpleDocTemplate(
             buffer,
             pagesize=letter,
@@ -2784,6 +2902,11 @@ class ReportGenerationModule:
             leftMargin=72,
             topMargin=72,
             bottomMargin=18,
+            title=title,
+            author="AFIR",
+            subject="AI-assisted investigation report",
+            keywords=ai_provenance.PDF_KEYWORDS,
+            creator="AFIR",
         )
 
         styles = getSampleStyleSheet()
@@ -2796,13 +2919,12 @@ class ReportGenerationModule:
             story.append(logo)
             story.append(Spacer(1, 12))
 
-        story.append(
-            Paragraph(
-                f"Fraud Investigation Report - Incident {incident['id']}",
-                styles["Title"],
-            )
-        )
+        story.append(Paragraph(_xml_escape(title), styles["Title"]))
         story.append(Spacer(1, 12))
+        notice = ai_provenance.disclosure_text(sections, self._model_name())
+        if notice:
+            story.append(Paragraph(_xml_escape(notice), styles["Italic"]))
+            story.append(Spacer(1, 12))
 
         for section in sections:
             story = self.append_pdf_content(story, section, styles)

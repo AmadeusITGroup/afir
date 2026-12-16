@@ -722,6 +722,14 @@ THEME_CSS = r"""
     .doc h4, .doc h5, .doc h6 { font-size: .82rem; margin: .8rem 0 .3rem; color: var(--muted);
       text-transform: none; letter-spacing: 0; }
     .doc p { margin: .5rem 0; }
+    /* AI provenance notes: text first, the border only reinforces it. */
+    .ai-banner, .doc .ai-disclosure { border: 1px solid var(--warn); border-left-width: 4px;
+      background: var(--surface-2); color: var(--text); border-radius: 8px;
+      padding: .5rem .75rem; margin: .6rem 0; font-size: .84rem; }
+    .doc .ai-label { border-left: 3px solid var(--warn); padding-left: .6rem;
+      color: var(--text); font-style: italic; font-size: .82rem; }
+    .ainote { color: var(--muted); font-size: .7rem; line-height: 1.35; margin: 0 0 .5rem;
+      white-space: normal; }
     .doc ul, .doc ol { padding-left: 1.4rem; margin: .4rem 0; }
     .doc li { margin: .2rem 0; }
     .doc code { font-family: var(--mono); font-size: .85em; background: var(--surface-2);

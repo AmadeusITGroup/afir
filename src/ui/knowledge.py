@@ -177,6 +177,7 @@ KNOWLEDGE_HTML = r"""    <div class="panel subbar">
         <span class="statusline" id="pkAssistStatus"></span>
       </div>
       <div id="pkTrail"></div>
+      <p class="ai-banner" id="pkAiNotice" role="note">AI-proposed edits: a language model drafts every proposal below. Review the diff before applying; an applied proposal is recorded as assistant-authored in the pack history and the audit journal.</p>
       <div id="pkProposal"></div>
       <div class="banner" data-user-only hidden>
         Anyone may ask, read the proposal and read its diff. Only an administrator can have the

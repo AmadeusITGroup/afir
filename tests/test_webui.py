@@ -3109,3 +3109,19 @@ def test_the_jobs_LIST_says_whose_runs_it_is_showing():
     assert 'id="jobsScope"' in INDEX_HTML.split('id="jobsPop"', 1)[1]
     body = JS.split("function applyIdentity(", 1)[1].split("\n}\n", 1)[0]
     assert "your own runs only" in body and "every caller's runs" in body
+
+
+def test_every_ai_disclosure_surface_is_announced_text_and_wired():
+    """The AI notices are plain text in `role="note"` elements, and the report's is filled per report."""
+    from src import ai_provenance
+
+    for ident in ("repAiNotice", "gateAiNotice", "pkAiNotice"):
+        tag = re.search(r'<p\b[^>]*\bid="' + ident + r'"[^>]*>', INDEX_HTML)
+        assert tag and 'role="note"' in tag.group(0), ident
+    assert re.search(r'<p class="ainote rl" role="note">[^<]*language model', INDEX_HTML)
+    assert "renderAiNotice(doc.ai_provenance)" in JS
+    assert 'el("repVerify").addEventListener("click", verifyProvenance)' in JS
+    # The gate notice keys on the same stages the manifest calls AI-generated.
+    listed = re.search(r"const AI_STAGES = \[([^\]]*)\]", JS).group(1)
+    assert tuple(re.findall(r'"([a-z_]+)"', listed)) == ai_provenance.AI_STAGES
+    assert 'el("gateAiNotice").hidden = !AI_STAGES.includes(g.stage)' in JS

@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import os
 from email.mime.application import MIMEApplication
@@ -8,9 +9,38 @@ from email.mime.text import MIMEText
 import aiofiles
 import aiosmtplib
 
+from src import ai_provenance
 from src.utils.error_handling import retry_with_backoff
 
 logger = logging.getLogger(__name__)
+
+
+def _provenance(incident_id):
+    """The run's provenance ledger entry, best-effort; delivery never fails for its absence.
+
+    Every owner segment is searched: delivery goes to the configured recipients, not to a caller.
+    """
+    try:
+        from src import report_delivery
+
+        return report_delivery.read_provenance(
+            incident_id, report_delivery.owner_segments()
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.warning("No provenance for delivery of %s: %s", incident_id, e)
+        return None
+
+
+def _email_notice(manifest) -> str:
+    digest = ((manifest or {}).get("integrity") or {}).get("digest")
+    text = (
+        "AI disclosure: this report contains sections drafted by a large language model, "
+        "each labelled \"AI-generated\". The verdict and evidence sections are computed by "
+        "deterministic rules. Review the report before acting on it."
+    )
+    if digest:
+        text += f"\nProvenance digest: {digest}"
+    return text
 
 
 class OutputInterface:
@@ -38,9 +68,11 @@ class OutputInterface:
             if "cc" in self.config:
                 msg["Cc"] = ", ".join(self.config["cc"])
 
+            msg["X-AI-Content"] = "ai-assisted"
             msg.attach(
                 MIMEText(
-                    f"Please find attached the fraud investigation report for incident {incident_id}."
+                    f"Please find attached the fraud investigation report for incident {incident_id}.\n\n"
+                    + _email_notice(_provenance(incident_id))
                 )
             )
 
@@ -82,6 +114,12 @@ class OutputInterface:
 
             async with aiofiles.open(filepath, "wb" if is_bytes else "w") as f:
                 await f.write(report)
+            manifest = _provenance(incident_id)
+            if manifest is not None:
+                async with aiofiles.open(
+                    os.path.join(output_dir, ai_provenance.ledger_key(incident_id)), "w"
+                ) as f:
+                    await f.write(json.dumps(manifest, indent=2, ensure_ascii=False))
 
             logger.info(
                 f"Saved fraud investigation report for incident {incident_id} to {filepath}"
@@ -103,6 +141,13 @@ class OutputInterface:
             # is built with FormData.
             form = aiohttp.FormData()
             form.add_field("incident_id", str(incident_id))
+            manifest = _provenance(incident_id)
+            if manifest is not None:
+                form.add_field(
+                    "ai_provenance",
+                    json.dumps(manifest, ensure_ascii=False),
+                    content_type="application/json",
+                )
             form.add_field(
                 "report",
                 report,

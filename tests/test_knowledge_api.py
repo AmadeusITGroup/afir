@@ -1540,6 +1540,43 @@ async def test_applying_a_proposal_writes_it_and_reports_restart_required(
     ).read_text() == "# applied\n"
 
 
+async def test_an_applied_proposal_is_journalled_as_assistant_authored(
+    assist_client, packs
+):
+    """AI-proposed content entering the shared pack names who approved it and that a model wrote it."""
+    from unittest.mock import MagicMock
+
+    c, iface = assist_client
+    iface.audit = MagicMock()
+    iface.llm_client.plan = pack_assistant.EditPlan(
+        summary="a note",
+        ops=[
+            pack_assistant.EditOp(
+                op="create", path="shared/concepts/journalled.md", text="# j\n"
+            )
+        ],
+    )
+    started = await (
+        await c.post("/api/v1/knowledge/mock_domain/assist", json={"question": "note"})
+    ).json()
+    await _await_session(c, "mock_domain", started["session"])
+    resp = await c.post(
+        f"/api/v1/knowledge/mock_domain/assist/{started['session']}/apply",
+        json={"actor": "tester"},
+    )
+    assert resp.status == 200
+    calls = [
+        call
+        for call in iface.audit.record.call_args_list
+        if call.args and call.args[0] == "knowledge_assist_applied"
+    ]
+    assert len(calls) == 1
+    fields = calls[0].kwargs
+    assert fields["authored_by"] == "assistant"
+    assert fields["human_edited"] is False
+    assert fields["session"] == started["session"] and fields["files"] == 1
+
+
 async def test_an_apply_that_fails_validation_is_400_and_writes_nothing(
     assist_client, packs
 ):

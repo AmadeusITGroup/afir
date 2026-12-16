@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+import ai_provenance
 from export_results import ResultExporter
 from human_guidance import render_guidance
 from identity import owner_of, owner_scoped
@@ -848,15 +849,20 @@ def _run_export(ctx: JobContext):
     anomalies = ctx.outputs["anomalies"]
     logs = ctx.outputs.get("logs") or {}
     correlation = ctx.outputs.get("correlation")
+    storage = owner_scoped(ctx.modules.get("artifact_storage"), incident)
     exporter = ResultExporter(
         {
             "incident": incident,
             "understanding": {
                 "analysis": understanding.analysis.model_dump_json(indent=2)
             },
-            "anomalies": [a.model_dump() for a in anomalies],
+            "anomalies": ai_provenance.mark_anomalies(
+                [a.model_dump() for a in anomalies]
+            ),
+            # Written by report_generation, which runs first.
+            "ai_provenance": ai_provenance.read_ledger(storage, incident["id"]),
         },
-        storage=owner_scoped(ctx.modules.get("artifact_storage"), incident),
+        storage=storage,
     )
     exports = exports_dir()
     json_path = str(exports / f"incident_{incident['id']}.json")

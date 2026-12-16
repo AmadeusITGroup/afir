@@ -165,6 +165,7 @@ RAIL_HTML = r"""  <button class="railopen" id="railOpen" aria-label="Show the na
       </div>
     </nav>
     <div class="railfoot">
+      <p class="ainote rl" role="note">AFIR uses a language model for parts of its analysis. Verdicts are computed by deterministic rules.</p>
       <!-- Three real radios, like every other segmented control on the page, so the
            arrow keys work and a screen reader announces the group without any custom
            ARIA to keep in sync. "Auto" is the ABSENCE of a stored override rather than
@@ -383,6 +384,7 @@ GLOBAL_HTML = r"""    <div class="pop" id="jobsPop" role="dialog" aria-label="Jo
     <div class="panel gatepanel" id="gatePanel" hidden>
       <h2><svg class="ico"><use href="#i-pause"/></svg> Awaiting your approval — <span id="gateStage"></span></h2>
       <div class="gatewhy" id="gateWhy"></div>
+      <p class="ai-banner" id="gateAiNotice" role="note" hidden>AI-generated output: a language model drafted this stage's output. Review it before approving.</p>
       <div id="gateHealth"></div>
       <div class="row" style="margin-top:10px">
         <button class="btn ok" id="gateApprove" title="Accept this output and continue"><svg class="ico"><use href="#i-check"/></svg> Approve</button>
