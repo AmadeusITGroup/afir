@@ -50,13 +50,16 @@ REPORT_HTML = r"""    <!-- Recent runs. The lookup box below asks for an inciden
       <div class="row" style="margin-top:0">
         <button class="btn" id="repMd" title="The Markdown source — always written, regardless of output_format"><svg class="ico"><use href="#i-download"/></svg> Markdown</button>
         <button class="btn" id="repPdf" title="The rendered PDF"><svg class="ico"><use href="#i-download"/></svg> PDF</button>
-        <button class="btn" id="repHtml" title="A self-contained HTML file — legible with no access to AFIR"><svg class="ico"><use href="#i-download"/></svg> HTML</button>
+        <button class="btn" id="repHtml" title="A self-contained HTML file — legible with no access to AFIR, and the accessible format of the report (the PDF is untagged)"><svg class="ico"><use href="#i-download"/></svg> HTML (accessible)</button>
         <button class="btn" id="repJson" title="The machine-facing export: report, anomalies, correlation, interventions"><svg class="ico"><use href="#i-download"/></svg> JSON</button>
         <div class="spacer"></div>
+        <button class="btn small" id="repVerify" title="Check this report's AI-provenance record and its integrity"><svg class="ico"><use href="#i-check"/></svg> Verify provenance</button>
         <button class="btn small" id="repRefresh"><svg class="ico"><use href="#i-refresh"/></svg> Refresh</button>
         <span class="statusline" id="repStatus"></span>
       </div>
       <div class="row" id="repArtifacts" style="margin-top:.35rem"></div>
+      <!-- Plain text, read first: the AI disclosure must not depend on colour or an icon. -->
+      <p class="ai-banner" id="repAiNotice" role="note" hidden></p>
       <div class="reportgrid" style="margin-top:.9rem">
         <nav class="toc" id="repToc"></nav>
         <article class="doc" id="repBody"></article>

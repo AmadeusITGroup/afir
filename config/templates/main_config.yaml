@@ -527,6 +527,16 @@ report_generation:
   report_max_tokens: 12000           # ceiling; well above the 4096 client default
   # Char budget for the investigation brief fed into report generation. Default 6000.
   brief_char_budget: 6000
+  # Machine-readable marking of AI-generated content (EU AI Act Art. 50(2)): a manifest
+  # naming the model-drafted sections, embedded in the .md/.pdf/.html/JSON exports and kept
+  # beside them as fraud_report_<id>.provenance.json. The visible disclosure is printed
+  # whatever this says. signing_key_env is an env-var NAME; unset or blank in the
+  # environment = SHA-256 digest only, set = also an HMAC-SHA256 signature.
+  # docs/architecture/ai-transparency.md
+  provenance:
+    enabled: true
+    signing_key_env: AFIR_PROVENANCE_KEY
+    key_id: ""
 
 output_interface:
   type: "email"

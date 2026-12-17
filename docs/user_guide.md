@@ -5,6 +5,10 @@ using the web UI, controlling gates, editing retrieval plans, and retrieving
 results. For the full HTTP API reference with request/response schemas, see
 [API.md](API.md).
 
+> **Onboarding: read the [AI disclosure guide](ai-disclosure-guide.md) first.** It
+> explains which parts of a report a language model drafted, how they are labelled, how
+> to verify a report, and how to correct the AI when it is wrong.
+
 ## Submitting an incident
 
 ### Via the web UI
@@ -91,6 +95,11 @@ Renders the finished investigation report once the job completes. The report
 includes the incident summary, correlation findings, verdict, detected anomalies,
 risk assessment, and recommended actions. Controls to download the report in
 different formats are on this tab.
+
+An AI-disclosure notice above the report says which sections a language model drafted,
+and each such section is labelled "AI-generated" in the report itself. **Verify
+provenance** checks the report's provenance record. **HTML (accessible)** is the report's
+accessible format; the PDF is untagged.
 
 ### Configuration
 

@@ -936,6 +936,34 @@ SECTIONS: Tuple[Tuple[str, str, Tuple[Field, ...]], ...] = (
                 minimum=500,
                 maximum=200000,
             ),
+            Field(
+                "report_generation.provenance.enabled",
+                _MAIN,
+                "boolean",
+                "live",
+                label="AI provenance manifest",
+                help="Embed the machine-readable AI-provenance manifest in every report "
+                "artifact and keep its ledger entry. The visible AI disclosure is printed "
+                "either way.",
+            ),
+            Field(
+                "report_generation.provenance.signing_key_env",
+                _MAIN,
+                "string",
+                "live",
+                label="provenance signing key env var",
+                help="Env-var NAME holding the HMAC key. Unset in the environment = "
+                "digest only, no signature.",
+            ),
+            Field(
+                "report_generation.provenance.key_id",
+                _MAIN,
+                "string",
+                "live",
+                label="provenance key id",
+                help="Recorded beside each signature so a rotated key can be told apart. "
+                "Blank = a fingerprint of the key.",
+            ),
         ),
     ),
     (

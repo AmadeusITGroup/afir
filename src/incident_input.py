@@ -1,4 +1,6 @@
 import asyncio
+import base64
+import binascii
 import json
 import logging
 import time
@@ -9,6 +11,7 @@ import aiohttp
 from aiohttp import web
 
 from src import (
+    ai_provenance,
     config_store,
     link_children,
     link_escalation,
@@ -388,6 +391,13 @@ class IncidentInputInterface:
         self.app.router.add_get(
             "/api/v1/incidents/{incident_id}/artifacts", self.get_incident_artifacts
         )
+        self.app.router.add_get(
+            "/api/v1/jobs/{job_id}/provenance", self.get_job_provenance
+        )
+        self.app.router.add_get(
+            "/api/v1/incidents/{incident_id}/provenance", self.get_incident_provenance
+        )
+        self.app.router.add_post("/api/v1/provenance/verify", self.verify_provenance)
         # --- configuration: read (redacted), patch fields, replace/import whole files.
         self.app.router.add_get("/api/v1/config", self.get_config)
         self.app.router.add_put("/api/v1/config", self.patch_config)
@@ -2623,6 +2633,109 @@ class IncidentInputInterface:
         except ValueError as e:
             return web.json_response({"error": str(e)}, status=400)
 
+    # -- AI provenance -----------------------------------------------------
+
+    #: Largest artifact the verifier reads; a report PDF is well under it.
+    _VERIFY_MAX_BYTES = 25 * 1024 * 1024
+
+    def _provenance_settings(self):
+        for source in (self.live_config, self.config):
+            if isinstance(source, dict) and isinstance(
+                source.get("report_generation"), dict
+            ):
+                return ai_provenance.settings(source["report_generation"])
+        return ai_provenance.settings({})
+
+    def _provenance_response(self, incident_id, owners):
+        try:
+            manifest = report_delivery.read_provenance(incident_id, owners)
+        except ValueError as e:
+            return web.json_response({"error": str(e)}, status=400)
+        if manifest is None:
+            return web.json_response(
+                {"error": "no provenance record for this incident", "incident_id": incident_id},
+                status=404,
+            )
+        intact, signature = ai_provenance.check_integrity(
+            manifest, ai_provenance.signing_key(self._provenance_settings())
+        )
+        return web.json_response(
+            {
+                "incident_id": incident_id,
+                "manifest": manifest,
+                "checks": {"manifest_intact": intact, "signature": signature},
+            }
+        )
+
+    async def get_job_provenance(self, request):
+        """``GET /api/v1/jobs/{job_id}/provenance``: the stored manifest and its integrity check."""
+        job, incident_id = self._job_artifacts_for(request)
+        if incident_id is None:
+            return web.json_response({"error": "Job not found"}, status=404)
+        return self._provenance_response(
+            incident_id, self._artifact_owners(request, job)
+        )
+
+    async def get_incident_provenance(self, request):
+        return self._provenance_response(
+            request.match_info["incident_id"], self._artifact_owners(request)
+        )
+
+    async def _verify_upload(self, request):
+        """``(bytes, filename)`` from a multipart ``file``, a JSON body, or a raw body."""
+        ctype = request.content_type or ""
+        if ctype.startswith("multipart/"):
+            reader = await request.multipart()
+            async for part in reader:
+                if part.name == "file":
+                    data = await part.read(decode=True)
+                    return bytes(data), part.filename or ""
+            raise ValueError("multipart body has no 'file' part")
+        if ctype == "application/json":
+            payload = await request.json()
+            if not isinstance(payload, dict):
+                raise ValueError("JSON body must be an object")
+            name = str(payload.get("filename") or "")
+            if payload.get("content_base64"):
+                try:
+                    return base64.b64decode(payload["content_base64"], validate=True), name
+                except (binascii.Error, ValueError):
+                    raise ValueError("content_base64 is not valid base64") from None
+            if isinstance(payload.get("content"), str):
+                return payload["content"].encode("utf-8"), name
+            raise ValueError("JSON body needs 'content' or 'content_base64'")
+        return await request.read(), request.query.get("filename", "")
+
+    async def verify_provenance(self, request):
+        """``POST /api/v1/provenance/verify``: check an AFIR artifact's embedded marker.
+
+        The ledger is read through the caller's own views, so a run they cannot see reads
+        as ``unknown_to_ledger`` and discloses nothing beyond what the file itself carries.
+        """
+        if (request.content_length or 0) > self._VERIFY_MAX_BYTES:
+            return web.json_response({"error": "artifact too large"}, status=413)
+        try:
+            data, name = await self._verify_upload(request)
+        except (ValueError, json.JSONDecodeError) as e:
+            return web.json_response({"error": str(e)}, status=400)
+        if not data:
+            return web.json_response({"error": "empty artifact"}, status=400)
+        if len(data) > self._VERIFY_MAX_BYTES:
+            return web.json_response({"error": "artifact too large"}, status=413)
+        owners = self._artifact_owners(request)
+
+        def lookup(incident_id):
+            try:
+                return report_delivery.read_provenance(incident_id, owners)
+            except ValueError:
+                return None
+
+        key = ai_provenance.signing_key(self._provenance_settings())
+        result = await asyncio.to_thread(
+            ai_provenance.verify, data, name, key, lookup
+        )
+        return web.json_response(result)
+
     # -- configuration -----------------------------------------------------
 
     async def get_config(self, request):
@@ -4187,6 +4300,17 @@ class IncidentInputInterface:
             status="applied",
             message=f"{len(result.get('written') or [])} file(s) written",
             edited=edited,
+        )
+        # AI-proposed content entering the shared pack: who approved it, and whether a human
+        # changed the proposal first.
+        self.audit.record(
+            "knowledge_assist_applied",
+            self._identity(request),
+            pack=session.pack,
+            session=session.id,
+            authored_by="assistant",
+            human_edited=edited,
+            files=len(result.get("written") or []),
         )
         logger.info(
             "Pack assist %s applied to %s (%s file(s), edited=%s)",

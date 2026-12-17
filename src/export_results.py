@@ -83,6 +83,7 @@ class ResultExporter:
                 "Confidence Score",
                 "Potential Implications",
                 "Recommended Actions",
+                "Provenance",
             ]
         )
         for anomaly in self.result["anomalies"]:
@@ -92,6 +93,8 @@ class ResultExporter:
                     anomaly["confidence_score"],
                     anomaly["potential_implications"],
                     anomaly["recommended_actions"],
+                    # Every anomaly is model output, whether or not the caller stamped it.
+                    anomaly.get("provenance", "ai_generated"),
                 ]
             )
         self._write(filename, buffer.getvalue())

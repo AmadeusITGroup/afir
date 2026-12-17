@@ -5,6 +5,7 @@ import re
 
 import yaml
 
+import ai_provenance
 from anomaly_detection import AnomalyDetectionModule
 from api_call_generator import ApiCallGenerator
 from correlation import CorrelationModule
@@ -183,15 +184,19 @@ async def process_incident(incident, modules):
 
         # Export results next to the report. The paths stay full paths because the exporter
         # keys on the basename; an absent backend writes locally to exports_dir().
+        storage = owner_scoped(modules.get("artifact_storage"), incident)
         exporter = ResultExporter(
             {
                 "incident": incident,
                 "understanding": {
                     "analysis": understanding.analysis.model_dump_json(indent=2)
                 },
-                "anomalies": [a.model_dump() for a in anomalies],
+                "anomalies": ai_provenance.mark_anomalies(
+                    [a.model_dump() for a in anomalies]
+                ),
+                "ai_provenance": ai_provenance.read_ledger(storage, incident["id"]),
             },
-            storage=owner_scoped(modules.get("artifact_storage"), incident),
+            storage=storage,
         )
         exports = exports_dir()
         exporter.export_json(str(exports / f"incident_{incident['id']}.json"))

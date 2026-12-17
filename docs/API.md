@@ -886,6 +886,7 @@ Every artifact endpoint exists in **two spellings** that resolve to the same fil
 | `GET /api/v1/jobs/{job_id}/report` | `GET /api/v1/incidents/{incident_id}/report` |
 | `GET /api/v1/jobs/{job_id}/evidence` | `GET /api/v1/incidents/{incident_id}/evidence` |
 | `GET /api/v1/jobs/{job_id}/artifacts` | `GET /api/v1/incidents/{incident_id}/artifacts` |
+| `GET /api/v1/jobs/{job_id}/provenance` | `GET /api/v1/incidents/{incident_id}/provenance` |
 
 The incident-keyed spelling is the durable one: artifacts live under `exports_dir()`
 and outlive the in-memory job, so they still resolve after a restart, and they exist
@@ -903,7 +904,7 @@ curl -s   "$BASE/api/v1/incidents/<id>/report?format=json"        # the Investig
 
 | format | body | notes |
 |---|---|---|
-| `view` | `{"incident_id", "html", "toc": [{"id","title","level"}], "chars"}` | for embedding in a page that already has styling — what the UI's Report tab renders; `toc` ids are unique anchors into the `html` |
+| `view` | `{"incident_id", "html", "toc": [{"id","title","level"}], "chars", "ai_provenance"}` | for embedding in a page that already has styling — what the UI's Report tab renders; `toc` ids are unique anchors into the `html` |
 | `html` | a standalone document | carries its own CSS; needs no external asset, so it works offline |
 | `md` | the Markdown the report stage wrote | |
 | `pdf` | `application/pdf` | |
@@ -970,13 +971,37 @@ curl -s "$BASE/api/v1/incidents/<id>/artifacts" | python -m json.tool
                "evidence_raw":       {"exists": true,  "bytes": 926813, "filename": "…"},
                "evidence_transformed": {"exists": true, "bytes": 244250, "filename": "…"},
                "export_json":        {"exists": true,  "bytes": 10255, "filename": "…"},
-               "export_csv":         {"exists": true,  "bytes": 1800,  "filename": "…"}}}
+               "export_csv":         {"exists": true,  "bytes": 1800,  "filename": "…"},
+               "provenance":         {"exists": true,  "bytes": 2400,  "filename": "…"}}}
 ```
 
 Absence is reported (`"exists": false`), never raised — a client asks this first and
 offers only the downloads that will succeed. An incident id that isn't a plain
 identifier is **rejected** with a `400` rather than sanitised: a cleaned-up hostile id
 would read some *other* incident's file and hand it back as the caller's.
+
+### AI provenance — which content a model drafted, and checking a copy
+
+Every report artifact carries a machine-readable manifest naming the sections a
+language model drafted (`ai_generated`) and those computed by rules (`deterministic`):
+a comment line in the `.md`, custom Info keys in the PDF (`/AFIR_AIProvenance`), a
+`<script id="afir-ai-provenance">` block in the standalone HTML, and an `ai_provenance`
+key in the JSON export and in `format=json`. The same manifest is kept as a ledger
+entry beside the report.
+
+```bash
+curl -s "$BASE/api/v1/incidents/<id>/provenance"      # {manifest, checks}
+curl -s -F file=@fraud_report_<id>.pdf "$BASE/api/v1/provenance/verify"
+# -> {"status": "verified", "kind": "pdf", "incident_id": "…", "narrative": "ai_generated",
+#     "checks": {"manifest_intact": true, "content_matches": true,
+#                "signature": "valid", "ledger": "match"}, "modified_sections": []}
+```
+
+`status` is `verified` (signed and intact), `verified_unsigned` (intact, the server has no
+signing key), `unknown_to_ledger` (intact but no ledger entry the caller may see),
+`signature_invalid`, `modified` (a content digest, the manifest, or the ledger disagrees)
+or `no_marker`. `scripts/verify_provenance.py` runs the same check offline.
+`docs/architecture/ai-transparency.md`.
 
 ---
 

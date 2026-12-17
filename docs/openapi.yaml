@@ -1099,6 +1099,111 @@ paths:
         "400":
           $ref: "#/components/responses/BadRequest"
 
+  /api/v1/jobs/{job_id}/provenance:
+    get:
+      operationId: get_job_provenance
+      tags: [Artifacts]
+      summary: AI-provenance manifest for a job's report
+      description: >
+        The provenance ledger entry written beside the report: which sections a
+        language model drafted, the digests of the Markdown and PDF content, and
+        the integrity block (a SHA-256 digest always, an HMAC-SHA256 signature
+        when the server has a signing key). `checks` re-verifies the integrity
+        block against the server's key.
+      parameters:
+        - $ref: "#/components/parameters/job_id"
+      responses:
+        "200":
+          description: Manifest and integrity check
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProvenanceRecord"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/incidents/{incident_id}/provenance:
+    get:
+      operationId: get_incident_provenance
+      tags: [Artifacts]
+      summary: AI-provenance manifest by incident ID
+      description: >
+        Same as GET /api/v1/jobs/{job_id}/provenance, keyed by incident id, so it
+        survives a restart.
+      parameters:
+        - $ref: "#/components/parameters/incident_id"
+      responses:
+        "200":
+          description: Manifest and integrity check
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProvenanceRecord"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/provenance/verify:
+    post:
+      operationId: verify_provenance
+      tags: [Artifacts]
+      summary: Verify the AI-provenance marker of a report artifact
+      description: >
+        Accepts an AFIR report artifact (PDF, Markdown, HTML, or the JSON export /
+        JSON report) as a multipart `file` part, a JSON body
+        (`filename` + `content` or `content_base64`), or a raw body with
+        `?filename=`. Extracts the embedded manifest, recomputes the content
+        digests, checks the HMAC when the server holds the key, and compares the
+        manifest with the ledger entry the caller may see. `status` is one of
+        `verified`, `verified_unsigned`, `unknown_to_ledger`, `signature_invalid`,
+        `modified`, `no_marker`. A run the caller cannot see reads as
+        `unknown_to_ledger`.
+      parameters:
+        - name: filename
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Artifact name for a raw body; its extension selects the format.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file:
+                  type: string
+                  format: binary
+          application/json:
+            schema:
+              type: object
+              properties:
+                filename:
+                  type: string
+                content:
+                  type: string
+                content_base64:
+                  type: string
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "200":
+          description: Verification result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProvenanceVerification"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "413":
+          description: Artifact larger than 25 MB
+
   /api/v1/feedback:
     post:
       operationId: receive_feedback
@@ -3771,6 +3876,121 @@ components:
             type: boolean
           description: Map of kind name (raw, transformed) to whether the artifact is present.
       required: [report, evidence]
+
+    ProvenanceManifest:
+      type: object
+      description: >
+        schema afir.ai-provenance/v1. Stamped by the engine from the code path
+        that produced each section, never supplied by the language model.
+      properties:
+        schema:
+          type: string
+        incident_id:
+          type: string
+        generated_at:
+          type: string
+        content_class:
+          type: string
+          description: Always ai_assisted; upstream stages are model-drafted.
+        narrative:
+          type: string
+          enum: [ai_generated, deterministic]
+        model:
+          type: string
+          nullable: true
+        ai_stages:
+          type: array
+          items:
+            type: string
+        human_guidance_applied:
+          type: boolean
+        review_required:
+          type: boolean
+        sections:
+          type: array
+          items:
+            type: object
+            properties:
+              title:
+                type: string
+              provenance:
+                type: string
+                enum: [ai_generated, deterministic]
+              sha256:
+                type: string
+        anomalies:
+          type: object
+          additionalProperties: true
+        artifacts:
+          type: object
+          additionalProperties: true
+        integrity:
+          type: object
+          properties:
+            digest:
+              type: string
+            alg:
+              type: string
+              nullable: true
+            signature:
+              type: string
+              nullable: true
+            key_id:
+              type: string
+              nullable: true
+
+    ProvenanceRecord:
+      type: object
+      properties:
+        incident_id:
+          type: string
+        manifest:
+          $ref: "#/components/schemas/ProvenanceManifest"
+        checks:
+          type: object
+          properties:
+            manifest_intact:
+              type: boolean
+            signature:
+              type: string
+              enum: [valid, invalid, absent, no_key]
+
+    ProvenanceVerification:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [verified, verified_unsigned, unknown_to_ledger, signature_invalid, modified, no_marker]
+        kind:
+          type: string
+          enum: [pdf, md, html, json]
+        incident_id:
+          type: string
+        narrative:
+          type: string
+        model:
+          type: string
+          nullable: true
+        generated_at:
+          type: string
+        modified_sections:
+          type: array
+          items:
+            type: string
+        checks:
+          type: object
+          properties:
+            manifest_intact:
+              type: boolean
+            content_matches:
+              type: boolean
+              nullable: true
+            signature:
+              type: string
+            ledger:
+              type: string
+              enum: [match, mismatch, absent, not_checked]
+      required: [status, kind]
 
     FeedbackSubmission:
       type: object

@@ -25,6 +25,8 @@ const STAGES = [
   ["output",             "Delivery"],
 ];
 const NAME = Object.fromEntries(STAGES.map(([k,l]) => [k,l]));
+/* Stages whose output a language model drafts; mirrors ai_provenance.AI_STAGES. */
+const AI_STAGES = ["understanding", "query_generation", "anomaly_detection", "report_generation"];
 
 let jobId = null, es = null;
 let jobStart = null, jobTimer = null;
@@ -2176,6 +2178,7 @@ function showGate(g){
     why += " Expires in " + fmtDur(g.timeout_seconds*1000) + " → then: " + esc(g.on_timeout||"hold") + ".";
   }
   el("gateWhy").innerHTML = why;
+  el("gateAiNotice").hidden = !AI_STAGES.includes(g.stage);
   el("gateHealth").innerHTML = healthBlock(g.health);
   /* Reject may re-run an EARLIER stage — the wrong entity extracted in `understanding`
      is often only visible at `correlation`. A LATER stage cannot be what produced this

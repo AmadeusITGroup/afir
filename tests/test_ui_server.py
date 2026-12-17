@@ -953,6 +953,7 @@ def test_artifact_inventory_reports_absence_rather_than_raising(exports):
         "evidence_transformed",
         "export_json",
         "export_csv",
+        "provenance",
     }
     assert all(a["exists"] is False and a["bytes"] == 0 for a in inv.values())
     assert all(a["filename"] for a in inv.values()), "a filename is needed to download"

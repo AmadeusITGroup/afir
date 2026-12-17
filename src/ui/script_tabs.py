@@ -152,6 +152,7 @@ async function loadReport(incidentId){
       return;
     }
     const doc = await r.json();
+    renderAiNotice(doc.ai_provenance);
     el("repBody").innerHTML = doc.html || "";
     el("repToc").innerHTML = (doc.toc||[]).map(t =>
       '<a class="l'+t.level+'" href="#'+esc(t.id)+'" onclick="jumpTo(\''+esc(t.id)+'\');return false;">'
@@ -165,6 +166,42 @@ async function loadReport(incidentId){
     loadEvidence();
   } catch(e){
     setText("repStatus", "failed: "+e.message);
+  }
+}
+
+/* The disclosure sits outside the scrolled report so it stays on screen. A report written
+   before provenance existed carries no manifest and says so rather than nothing. */
+function renderAiNotice(p){
+  const box = el("repAiNotice");
+  if(!box) return;
+  let text;
+  if(!p){
+    text = "AI disclosure: this report has no provenance record. Parts of AFIR reports are drafted by a language model; treat unlabelled narrative as AI-generated.";
+  } else if(p.narrative === "ai_generated"){
+    const n = (p.ai_sections||[]).length;
+    text = "AI disclosure: " + n + " section" + (n === 1 ? " was" : "s were")
+      + " drafted by a language model" + (p.model ? " (" + p.model + ")" : "")
+      + " and are labelled AI-generated. The verdict, conditions and evidence are computed by deterministic rules. Check AI-generated text against the evidence before acting."
+      + (p.signed ? " Provenance record signed." : " Provenance record unsigned.");
+  } else {
+    text = "AI disclosure: no section of this report was drafted by a language model (deterministic fallback). Entity extraction, query planning and the anomaly list are still AI-assisted.";
+  }
+  box.textContent = text;
+  box.hidden = false;
+}
+
+async function verifyProvenance(){
+  if(!lastIncidentId) return;
+  setText("repStatus", "verifying…");
+  try {
+    const r = await fetch(reportBase()+"/provenance");
+    const d = await r.json().catch(() => ({}));
+    if(!r.ok){ setText("repStatus", d.error || ("no provenance record ("+r.status+")")); return; }
+    const c = d.checks || {};
+    setText("repStatus", (c.manifest_intact ? "provenance record intact" : "provenance record MODIFIED")
+      + " · signature " + (c.signature || "absent"));
+  } catch(e){
+    setText("repStatus", "verify failed: "+e.message);
   }
 }
 
@@ -937,6 +974,7 @@ el("repMd").addEventListener("click", () => downloadReport("md"));
 el("repPdf").addEventListener("click", () => downloadReport("pdf"));
 el("repHtml").addEventListener("click", () => downloadReport("html"));
 el("repJson").addEventListener("click", () => downloadReport("json"));
+el("repVerify").addEventListener("click", verifyProvenance);
 document.querySelectorAll('input[name=evkind]').forEach(input =>
   input.addEventListener("change", loadEvidence));
 el("evDownload").addEventListener("click", downloadEvidence);

@@ -30,6 +30,7 @@ import os
 import re
 from typing import Iterable, List, Optional, Sequence, Tuple
 
+from src import ai_provenance
 from src.storage import LocalStorage, PrefixedStorage, StorageBackend
 from src.utils.paths import exports_dir
 
@@ -195,6 +196,7 @@ def artifact_inventory(incident_id: str, owners: Sequence[str] = ()) -> dict:
         "evidence_transformed": evidence_key(ident, "transformed"),
         "export_json": f"incident_{ident}.json",
         "export_csv": f"incident_{ident}.csv",
+        "provenance": ai_provenance.ledger_key(ident),
     }
     # One listing per view, not six existence probes each: on a remote backend every probe
     # is a round trip. First view wins, matching the order the readers resolve in.
@@ -272,6 +274,18 @@ def read_pdf(incident_id: str, owners: Sequence[str] = ()) -> Optional[bytes]:
     return _read_bytes(report_key(incident_id, "pdf"), owners)
 
 
+def read_provenance(incident_id: str, owners: Sequence[str] = ()) -> Optional[dict]:
+    """The provenance ledger entry for this incident, through the same views as the report."""
+    text = _read_text(ai_provenance.ledger_key(_safe_id(incident_id)), owners)
+    if not text:
+        return None
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
 def sections_from_report(report) -> Optional[list]:
     """Recover the section list from a job's ``report`` output, if it is recoverable.
 
@@ -330,7 +344,13 @@ def resolve_report(
                 raise FileNotFoundError("no report for this incident")
             sections = [{"section_title": "Report", "content": md}]
         body = json.dumps(
-            {"incident_id": ident, "sections": sections}, indent=2, default=str
+            {
+                "incident_id": ident,
+                "sections": sections,
+                "ai_provenance": read_provenance(ident, owners),
+            },
+            indent=2,
+            default=str,
         ).encode("utf-8")
         return body, _CONTENT_TYPES["json"], f"fraud_report_{ident}.json"
     md = read_markdown(ident, owners)
@@ -341,7 +361,15 @@ def resolve_report(
     if fmt == "view":
         body, toc = markdown_to_html(md)
         payload = json.dumps(
-            {"incident_id": ident, "html": body, "toc": toc, "chars": len(md)}
+            {
+                "incident_id": ident,
+                "html": body,
+                "toc": toc,
+                "chars": len(md),
+                "ai_provenance": ai_provenance.summary(
+                    ai_provenance.markdown_manifest(md)
+                ),
+            }
         ).encode("utf-8")
         return payload, _CONTENT_TYPES["view"], f"fraud_report_{ident}.json"
     return (
@@ -485,7 +513,7 @@ def markdown_to_html(md: str) -> Tuple[str, list]:
         line = lines[index]
         stripped = line.strip()
 
-        if not stripped:
+        if not stripped or stripped.startswith(ai_provenance.MD_MARKER):
             close_list()
             index += 1
             continue
@@ -566,6 +594,12 @@ def markdown_to_html(md: str) -> Tuple[str, list]:
         # Blockquote.
         if stripped.startswith(">"):
             close_list()
+            quoted = stripped.lstrip("> ").strip()
+            note = _provenance_note_class(quoted)
+            if note:
+                out.append(f'<p class="{note}" role="note">{_inline(quoted)}</p>')
+                index += 1
+                continue
             out.append(
                 f"<blockquote>{_inline(stripped.lstrip('> ').strip())}" "</blockquote>"
             )
@@ -586,6 +620,16 @@ def markdown_to_html(md: str) -> Tuple[str, list]:
 
     close_list()
     return "\n".join(out), toc
+
+
+def _provenance_note_class(text: str) -> str:
+    if text.startswith(ai_provenance.DISCLOSURE_PREFIX):
+        return "ai-disclosure"
+    if text.startswith(
+        (ai_provenance.LABEL_PREFIX, ai_provenance.DETERMINISTIC_LABEL_PREFIX)
+    ):
+        return "ai-label"
+    return ""
 
 
 def _table_cells(row: str) -> list:
@@ -611,16 +655,28 @@ th, td { border: 1px solid #dde3ee; padding: .45rem .6rem; text-align: left; }
 th { background: #f2f4f8; }
 ul, ol { padding-left: 1.4rem; }
 hr { border: none; border-top: 1px solid #e2e6ef; margin: 2rem 0; }
+.ai-disclosure { border: 2px solid #5b4a00; background: #fff8db; color: #1a1f2b;
+                 padding: .6rem .9rem; border-radius: 6px; }
+.ai-label { font-style: italic; color: #4a3d00; border-left: 3px solid #5b4a00;
+            padding-left: .6rem; }
+a:focus, a:focus-visible { outline: 3px solid #0b3d6b; outline-offset: 2px; }
 @media print { body { margin: 0; max-width: none; } h2 { page-break-after: avoid; } }
 """
 
 
 def html_document(md: str, incident_id: str = "") -> str:
-    """A complete, self-contained HTML file for the rendered report."""
+    """A complete, self-contained HTML file for the rendered report.
+
+    The accessible format of the report: the PDF is untagged, so this is the conforming
+    alternate. It carries the same provenance manifest as the Markdown it is rendered from.
+    """
     body, _ = markdown_to_html(md)
     title = f"Fraud Investigation Report {incident_id}".strip()
+    marker = ai_provenance.html_manifest_block(ai_provenance.markdown_manifest(md))
     return (
         '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8">'
-        f"<title>{html.escape(title)}</title>"
-        f"<style>{_STANDALONE_CSS}</style></head><body>\n{body}\n</body></html>\n"
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        f"<title>{html.escape(title)}</title>{marker}"
+        f"<style>{_STANDALONE_CSS}</style></head><body>\n"
+        f'<main id="report">\n{body}\n</main>\n</body></html>\n'
     )
